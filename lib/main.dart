@@ -40,16 +40,16 @@ const items = [
 ];
 // counts exactly as mockup: shoe ∞, tomato 12, egg 8, sponge 5, cake 3, balloon 4, cucumber 10
 const startCounts = [-1, 12, 8, 5, 3, 4, 10];
-const reactions = ['آي! وجعتني!', 'لك شو عم تعمل؟!', 'يا ساتر!', 'دخيلك خليني!', 'آخ يا راسي!', 'لك حاج بقا!'];
+const reactions = ['آي! كفي كرمال الله بيكفي!', 'اشتعلت روح أبوك يا حافظ، ليش ورطتني بهالحكم؟!', 'ولك أنا بشار!', 'ذبحوني ذبحوني، أنقذوني يا ناس!', 'بيض بيض! انضربنا بالبيض!', 'شو تريد مني؟ تركني تركني!'];
 // Voice (user clips later / TTS fallback) plays ONLY on a successful hit.
-// Drop user recordings as assets/voice/hit1.wav .. hit5.wav (or .mp3 renamed
-// in voiceClips below); when present they replace TTS automatically.
+// User's own recorded clips (trimmed/normalized), played randomly on hit only.
 const voiceClips = [
-  'assets/voice/hit1.wav',
-  'assets/voice/hit2.wav',
-  'assets/voice/hit3.wav',
-  'assets/voice/hit4.wav',
-  'assets/voice/hit5.wav',
+  'assets/voice_hit1.wav',
+  'assets/voice_hit2.wav',
+  'assets/voice_hit3.wav',
+  'assets/voice_hit4.wav',
+  'assets/voice_hit5.wav',
+  'assets/voice_hit6.wav',
 ];
 
 class GamePage extends StatefulWidget {
@@ -75,6 +75,7 @@ class _GamePageState extends State<GamePage> {
   final AudioPlayer _voicePlayer = AudioPlayer();
   final FlutterTts _tts = FlutterTts();
   bool _voiceReady = false;
+  int _lastClip = -1;
 
   int get level => hits ~/ 5 + 1;
   double get progress => (hits % 5) / 5;
@@ -140,7 +141,11 @@ class _GamePageState extends State<GamePage> {
     if (!soundOn) return;
     try {
       await _voicePlayer.stop();
-      await _voicePlayer.setAsset(voiceClips[rnd.nextInt(voiceClips.length)]);
+      // Clip matches the shown phrase (same index in reactions/voiceClips).
+      var clip = reactions.indexOf(text);
+      if (clip < 0) clip = rnd.nextInt(voiceClips.length);
+      _lastClip = clip;
+      await _voicePlayer.setAsset(voiceClips[clip]);
       await _voicePlayer.setVolume(1.0);
       await _voicePlayer.play();
       return; // user voice clip played
@@ -217,7 +222,7 @@ class _GamePageState extends State<GamePage> {
             HapticFeedback.heavyImpact();
             if (hits % 5 == 0) {
               playSound('level');
-              reaction = 'لك شو عم تعمل؟!';
+              reaction = reactions[2]; // ولك أنا بشار!
               // refill inventory a bit each level
               for (var i = 1; i < counts.length; i++) { counts[i] += 2; }
             } else {
