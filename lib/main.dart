@@ -2,8 +2,15 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 
-void main() => runApp(const SayyadApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  runApp(const SayyadApp());
+}
 
 class SayyadApp extends StatelessWidget {
   const SayyadApp({super.key});
@@ -47,6 +54,29 @@ class _GamePageState extends State<GamePage> with SingleTickerProviderStateMixin
   String reaction = '';
   Timer? timer;
   final rnd = Random();
+  final AudioPlayer _player = AudioPlayer();
+  final FlutterTts _tts = FlutterTts();
+  bool soundOn = true;
+
+  Future<void> playSound(String name) async {
+    if (!soundOn) return;
+    try {
+      await _player.stop();
+      await _player.setAsset('assets/$name.wav');
+      await _player.setVolume(1.0);
+      await _player.play();
+    } catch (_) {}
+  }
+
+  Future<void> speak(String text) async {
+    if (!soundOn) return;
+    try {
+      await _tts.setLanguage('ar-SA');
+      await _tts.setSpeechRate(0.55);
+      await _tts.setPitch(1.25);
+      await _tts.speak(text);
+    } catch (_) {}
+  }
 
   int get level => hits ~/ 5 + 1;
   Item get item => items[(level - 1) % items.length];
@@ -68,12 +98,12 @@ class _GamePageState extends State<GamePage> with SingleTickerProviderStateMixin
   }
 
   @override
-  void dispose() { timer?.cancel(); super.dispose(); }
+  void dispose() { timer?.cancel(); _player.dispose(); _tts.stop(); super.dispose(); }
 
-  void start() => setState(() {
+  void start() { playSound('click'); setState(() {
         playing = true; paused = false; gameOver = false;
         score = 0; lives = 3; hits = 0; tx = .5; reaction = '';
-      });
+      }); }
 
   void saveBest() {
     if (score > best) best = score;
@@ -82,6 +112,7 @@ class _GamePageState extends State<GamePage> with SingleTickerProviderStateMixin
   void throwAt(Offset tap, Size size) {
     if (!playing || paused || gameOver || projectile != null) return;
     HapticFeedback.selectionClick();
+    playSound('throw');
     final start = Offset(size.width / 2, size.height - 70);
     var step = 0;
     Timer.periodic(const Duration(milliseconds: 16), (t) {
@@ -99,14 +130,17 @@ class _GamePageState extends State<GamePage> with SingleTickerProviderStateMixin
             score += 100 + level * 10;
             reaction = reactions[rnd.nextInt(reactions.length)];
             HapticFeedback.heavyImpact();
-            SystemSound.play(SystemSoundType.click);
+            if (hits % 5 == 0) { playSound('level'); reaction = 'مستوى جديد! $reaction'; }
+            else { playSound('hit'); }
+            Future.delayed(const Duration(milliseconds: 250), () => speak(reaction));
           } else {
             lives--;
             reaction = 'ههه! ما صبتني!';
-            if (lives <= 0) { gameOver = true; saveBest(); }
+            if (lives <= 0) { gameOver = true; saveBest(); playSound('gameover'); speak('انتهت اللعبة'); }
+            else { playSound('miss'); speak(reaction); }
           }
         });
-        Future.delayed(const Duration(milliseconds: 650), () {
+        Future.delayed(const Duration(milliseconds: 1100), () {
           if (mounted) setState(() { splat = null; reaction = ''; });
         });
       } else {
@@ -124,19 +158,20 @@ class _GamePageState extends State<GamePage> with SingleTickerProviderStateMixin
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: LayoutBuilder(builder: (context, c) {
+      backgroundColor: Colors.black,
+      body: SizedBox.expand(child: LayoutBuilder(builder: (context, c) {
         final size = Size(c.maxWidth, c.maxHeight);
-        return Stack(children: [
+        return Stack(fit: StackFit.expand, children: [
           Positioned.fill(child: Image.asset('assets/menu.jpg', fit: BoxFit.cover)),
           Positioned.fill(child: Container(color: Colors.black.withValues(alpha: playing ? .12 : .35))),
           if (playing) ...[
             Positioned(
-              left: tx * size.width - 78, top: ty * size.height - 105,
+              left: tx * size.width - size.shortestSide * .16, top: ty * size.height - size.shortestSide * .22,
               child: Transform(
                 alignment: Alignment.center,
                 transform: Matrix4.rotationZ(sin(bob) * .06)..scale(dir, 1.0),
                 child: Column(children: [
-                  ClipRRect(borderRadius: BorderRadius.circular(55), child: Image.asset('assets/bashar.png', width: 110, height: 140, fit: BoxFit.cover)),
+                  ClipRRect(borderRadius: BorderRadius.circular(55), child: Image.asset('assets/bashar.png', width: size.shortestSide * .32, height: size.shortestSide * .40, fit: BoxFit.cover)),
                   const Text('🏃‍♂️💨', style: TextStyle(fontSize: 42)),
                 ]),
               ),
@@ -148,11 +183,12 @@ class _GamePageState extends State<GamePage> with SingleTickerProviderStateMixin
             Positioned.fill(child: GestureDetector(behavior: HitTestBehavior.translucent, onTapDown: (d) => throwAt(d.localPosition, size))),
             SafeArea(child: Padding(
               padding: const EdgeInsets.all(10),
-              child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              child: Wrap(alignment: WrapAlignment.spaceBetween, spacing: 8, runSpacing: 8, children: [
                 chip('🏆 النقاط $score'),
                 chip('المرحلة $level ${item.emoji} ${item.name}'),
                 chip('أفضل نتيجة $best'),
-                IconButton.filled(onPressed: () => setState(() => paused = !paused), icon: Icon(paused ? Icons.play_arrow : Icons.pause)),
+                IconButton.filled(onPressed: () => setState(() => soundOn = !soundOn), icon: Icon(soundOn ? Icons.volume_up : Icons.volume_off)),
+                IconButton.filled(onPressed: () { playSound('click'); setState(() => paused = !paused); }, icon: Icon(paused ? Icons.play_arrow : Icons.pause)),
               ]),
             )),
             Positioned(top: 72, left: 14, child: Text('❤️' * lives, style: const TextStyle(fontSize: 25))),
@@ -165,16 +201,16 @@ class _GamePageState extends State<GamePage> with SingleTickerProviderStateMixin
                 child: Text(reaction, style: const TextStyle(fontSize: 30, fontWeight: FontWeight.bold, color: Colors.red)),
               )),
             if (paused || gameOver)
-              Positioned.fill(child: Container(color: Colors.black54, child: Center(child: Card(child: Padding(
+              Positioned.fill(child: Container(color: Colors.black54, child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 420), child: Card(margin: const EdgeInsets.all(24), child: Padding(
                 padding: const EdgeInsets.all(28),
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   Text(gameOver ? 'انتهت اللعبة!' : 'إيقاف مؤقت', style: const TextStyle(fontSize: 34, fontWeight: FontWeight.bold)),
                   Text('النقاط: $score\nأفضل نتيجة: $best', textAlign: TextAlign.center, style: const TextStyle(fontSize: 22)),
                   const SizedBox(height: 16),
-                  FilledButton(onPressed: gameOver ? start : () => setState(() => paused = false), child: Text(gameOver ? 'العب من جديد' : 'متابعة')),
-                  TextButton(onPressed: () => setState(() { playing = false; paused = false; gameOver = false; }), child: const Text('القائمة الرئيسية')),
+                  SizedBox(width: double.infinity, child: FilledButton(onPressed: gameOver ? start : () => setState(() => paused = false), child: Text(gameOver ? 'العب من جديد' : 'متابعة', style: const TextStyle(fontSize: 22)))),
+                  SizedBox(width: double.infinity, child: TextButton(onPressed: () { playSound('click'); setState(() { playing = false; paused = false; gameOver = false; }); }, child: const Text('القائمة الرئيسية', style: TextStyle(fontSize: 20)))),
                 ]),
-              ))))),
+              )))))),
           ] else
             SafeArea(child: Center(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
               ClipRRect(borderRadius: BorderRadius.circular(36), child: Image.asset('assets/icon.png', width: 190, height: 190, fit: BoxFit.cover)),
@@ -189,7 +225,7 @@ class _GamePageState extends State<GamePage> with SingleTickerProviderStateMixin
               const Text('👞 قندرة  🍅 طماطة  🥚 بيض  🧽 إسفنجة  🍰 كعكة  🎈 بالون ماء  🥒 خيار', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
             ])))),
         ]);
-      }),
+      })),
     );
   }
 }
