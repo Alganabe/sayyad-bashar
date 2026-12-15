@@ -1,0 +1,53 @@
+name: Build Sayyad Bashar
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Decode assets
+        run: |
+          for f in assets/*.b64; do base64 -d "$f" > "${f%.b64}"; done
+      - name: Generate Android preserving game
+        run: |
+          cp -r lib /tmp/lib && cp -r assets /tmp/assets && cp pubspec.yaml /tmp/pubspec.yaml && cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml && cp -r test /tmp/test
+          flutter create --platforms=android --org com.alganabe --project-name sayyad_bashar .
+          rm -rf lib assets test && cp -r /tmp/lib lib && cp -r /tmp/assets assets && cp -r /tmp/test test && cp /tmp/pubspec.yaml pubspec.yaml && cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          python3 - <<'PY'
+          import pathlib
+          p=pathlib.Path('android/app/build.gradle.kts');s=p.read_text()
+          import re
+          s=re.sub(r'compileSdk\s*=\s*\S+','compileSdk = 36',s)
+          s=s.replace('compileOptions {','compileOptions {\n        isCoreLibraryDesugaringEnabled = true',1)
+          if 'coreLibraryDesugaring(' not in s:
+              s+='\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+          p.write_text(s)
+          PY
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+      - run: flutter build apk --release
+      - run: cp build/app/outputs/flutter-apk/app-release.apk Sayyad-Bashar.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sayyad-Bashar-APK
+          path: Sayyad-Bashar.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: صيّاد بشار ${{ github.run_number }}
+          body: حمّل Sayyad-Bashar.apk وثبّته على هاتفك.
+          files: Sayyad-Bashar.apk
