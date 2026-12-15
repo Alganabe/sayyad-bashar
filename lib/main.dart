@@ -75,7 +75,6 @@ class _GamePageState extends State<GamePage> {
   final AudioPlayer _voicePlayer = AudioPlayer();
   final FlutterTts _tts = FlutterTts();
   bool _voiceReady = false;
-  int _lastClip = -1;
 
   int get level => hits ~/ 5 + 1;
   double get progress => (hits % 5) / 5;
@@ -144,7 +143,6 @@ class _GamePageState extends State<GamePage> {
       // Clip matches the shown phrase (same index in reactions/voiceClips).
       var clip = reactions.indexOf(text);
       if (clip < 0) clip = rnd.nextInt(voiceClips.length);
-      _lastClip = clip;
       await _voicePlayer.setAsset(voiceClips[clip]);
       await _voicePlayer.setVolume(1.0);
       await _voicePlayer.play();
