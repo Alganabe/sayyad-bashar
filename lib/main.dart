@@ -41,7 +41,16 @@ const items = [
 // counts exactly as mockup: shoe ∞, tomato 12, egg 8, sponge 5, cake 3, balloon 4, cucumber 10
 const startCounts = [-1, 12, 8, 5, 3, 4, 10];
 const reactions = ['آي! وجعتني!', 'لك شو عم تعمل؟!', 'يا ساتر!', 'دخيلك خليني!', 'آخ يا راسي!', 'لك حاج بقا!'];
-const missReactions = ['ههه! ما صبتني!', 'ما صبتني!', 'لك وين عم تصوّب؟!'];
+// Voice (user clips later / TTS fallback) plays ONLY on a successful hit.
+// Drop user recordings as assets/voice/hit1.wav .. hit5.wav (or .mp3 renamed
+// in voiceClips below); when present they replace TTS automatically.
+const voiceClips = [
+  'assets/voice/hit1.wav',
+  'assets/voice/hit2.wav',
+  'assets/voice/hit3.wav',
+  'assets/voice/hit4.wav',
+  'assets/voice/hit5.wav',
+];
 
 class GamePage extends StatefulWidget {
   const GamePage({super.key});
@@ -56,11 +65,14 @@ class _GamePageState extends State<GamePage> {
   double tx = .5, dir = 1, phase = 0;
   Offset? projectile, splat, aim;
   bool splatOnFace = false;
+  Item? splatItem; // item that actually landed (splash colour/emoji)
+  int get swellLevel => hits.clamp(0, 15); // face swells/reddens with hits
   String reaction = '';
   Timer? timer;
   final rnd = Random();
   final AudioPlayer _player = AudioPlayer();
   final AudioPlayer _music = AudioPlayer();
+  final AudioPlayer _voicePlayer = AudioPlayer();
   final FlutterTts _tts = FlutterTts();
   bool _voiceReady = false;
 
@@ -122,15 +134,23 @@ class _GamePageState extends State<GamePage> {
     } catch (_) {}
   }
 
-  Future<void> speak(String text) async {
+  /// Voice ONLY on hit. Prefers the user's own recorded clips
+  /// (assets/voice/hitN.wav) when added; otherwise Syrian TTS.
+  Future<void> speakHit(String text) async {
     if (!soundOn) return;
+    try {
+      await _voicePlayer.stop();
+      await _voicePlayer.setAsset(voiceClips[rnd.nextInt(voiceClips.length)]);
+      await _voicePlayer.setVolume(1.0);
+      await _voicePlayer.play();
+      return; // user voice clip played
+    } catch (_) {
+      // No user clip yet -> TTS fallback below.
+    }
     try {
       await _initSyrianVoice();
       await _tts.stop();
       await _tts.speak(text);
-      // Repeat the short phrase once, clearly.
-      await Future.delayed(const Duration(milliseconds: 350));
-      if (soundOn) await _tts.speak(text);
     } catch (_) {}
   }
 
@@ -149,7 +169,7 @@ class _GamePageState extends State<GamePage> {
   }
 
   @override
-  void dispose() { timer?.cancel(); _player.dispose(); _music.dispose(); _tts.stop(); super.dispose(); }
+  void dispose() { timer?.cancel(); _player.dispose(); _music.dispose(); _voicePlayer.dispose(); _tts.stop(); super.dispose(); }
 
   void start() {
     playSound('click');
@@ -157,7 +177,7 @@ class _GamePageState extends State<GamePage> {
       playing = true; paused = false; gameOver = false;
       score = 0; lives = 3; hits = 0; tx = .5; selected = 1;
       counts = List.of(startCounts);
-      reaction = ''; splat = null; plusScore = 0; aim = null;
+      reaction = ''; splat = null; splatItem = null; plusScore = 0; aim = null;
     });
   }
 
@@ -179,13 +199,15 @@ class _GamePageState extends State<GamePage> {
         final charW = size.width * .88;
         final charH = charW * 1.50;
         final center = Offset(tx * size.width, size.height * .50);
-        final face = Offset(center.dx - charW * .10 * dir, center.dy - charH * .36);
+        // Aim decides where it lands: projectile ends at the aim point and
+        // the splash appears exactly there (face, body, wherever aimed).
         final hit = (tap.dx - center.dx).abs() < charW * .34 &&
             tap.dy > center.dy - charH * .52 && tap.dy < center.dy + charH * .52;
         setState(() {
           projectile = null;
           splatOnFace = hit;
-          splat = hit ? face : tap;
+          splatItem = thrown;
+          splat = tap; // splash at the exact hit/aim point
           if (hit) {
             hits++;
             plusScore = 100;
@@ -201,16 +223,15 @@ class _GamePageState extends State<GamePage> {
             } else {
               playSound('hit');
             }
-            Future.delayed(const Duration(milliseconds: 200), () => speak(reaction));
+            Future.delayed(const Duration(milliseconds: 200), () => speakHit(reaction));
           } else {
             lives--;
             plusScore = 0;
-            reaction = missReactions[rnd.nextInt(missReactions.length)];
+            reaction = ''; // no voice / no bubble on a miss
             if (lives <= 0) {
               gameOver = true;
-              playSound('gameover');
-              speak('انتهت اللعبة!');
-            } else { playSound('miss'); speak(reaction); }
+              playSound('gameover'); // sound effect only, no voice
+            } else { playSound('miss'); }
           }
           if (counts[selected] == 0) selected = 0;
         });
@@ -284,11 +305,20 @@ class _GamePageState extends State<GamePage> {
                 ),
               ),
             ),
-            // Splash on face
+            // Swollen/reddened face: grows progressively with successful hits
+            if (swellLevel > 0)
+              Positioned(
+                left: center.dx - charW * .10 * dir - charW * (.13 + swellLevel * .006),
+                top: center.dy - charH * .36 - charW * (.11 + swellLevel * .005),
+                width: charW * (.26 + swellLevel * .012),
+                height: charW * (.22 + swellLevel * .010),
+                child: IgnorePointer(child: CustomPaint(painter: SwollenFacePainter(level: swellLevel))),
+              ),
+            // Splash at exact hit point
             if (splat != null)
               Positioned(
                 left: splat!.dx - 75, top: splat!.dy - 75, width: 150, height: 150,
-                child: CustomPaint(painter: SplashPainter(color: item.color, emoji: item.emoji)),
+                child: CustomPaint(painter: SplashPainter(color: (splatItem ?? item).color, emoji: (splatItem ?? item).emoji)),
               ),
             if (projectile != null)
               Positioned(left: projectile!.dx - 32, top: projectile!.dy - 32, child: Text(item.emoji, style: const TextStyle(fontSize: 64))),
@@ -437,6 +467,38 @@ class _GamePageState extends State<GamePage> {
       })),
     );
   }
+}
+
+/// Progressive face swelling: red cheeks/forehead tint + puffy ellipses.
+/// level 1..15 (successful hits), capped so the face stays recognisable.
+class SwollenFacePainter extends CustomPainter {
+  final int level;
+  SwollenFacePainter({required this.level});
+  @override
+  void paint(Canvas canvas, Size size) {
+    final t = level / 15; // 0..1
+    final red = Paint()..color = const Color(0xFFD32F2F).withValues(alpha: .10 + t * .38);
+    final puff = Paint()..color = const Color(0xFFFF8A65).withValues(alpha: .12 + t * .40);
+    final bruise = Paint()..color = const Color(0xFF7B1FA2).withValues(alpha: t * .30);
+    final c = Offset(size.width / 2, size.height / 2);
+    // overall redness
+    canvas.drawOval(Rect.fromCenter(center: c, width: size.width, height: size.height), red);
+    // swollen cheeks (grow with level)
+    final cheekW = size.width * (.30 + t * .22);
+    final cheekH = size.height * (.26 + t * .20);
+    canvas.drawOval(Rect.fromCenter(center: Offset(size.width * .28, size.height * .66), width: cheekW, height: cheekH), puff);
+    canvas.drawOval(Rect.fromCenter(center: Offset(size.width * .72, size.height * .66), width: cheekW, height: cheekH), puff);
+    // swollen forehead / under-eye bruising at higher levels
+    if (level >= 4) {
+      canvas.drawOval(Rect.fromCenter(center: Offset(size.width * .5, size.height * .22), width: size.width * .62, height: size.height * .30), puff);
+    }
+    if (level >= 8) {
+      canvas.drawOval(Rect.fromCenter(center: Offset(size.width * .34, size.height * .44), width: size.width * .30, height: size.height * .18), bruise);
+      canvas.drawOval(Rect.fromCenter(center: Offset(size.width * .66, size.height * .44), width: size.width * .30, height: size.height * .18), bruise);
+    }
+  }
+  @override
+  bool shouldRepaint(covariant SwollenFacePainter old) => old.level != level;
 }
 
 class TrajectoryPainter extends CustomPainter {
