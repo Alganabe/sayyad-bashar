@@ -32,14 +32,16 @@ class Item {
 const items = [
   Item('قندرة', '👞', Colors.brown),
   Item('طماطة', '🍅', Colors.red),
-  Item('بيض', '🥚', Colors.amber),
+  Item('بيض', '🥚', Color(0xFFFFC46B)),
   Item('إسفنجة', '🧽', Colors.yellow),
   Item('كعكة', '🍰', Colors.pink),
   Item('بالون ماء', '🎈', Colors.blue),
   Item('خيار', '🥒', Colors.green),
 ];
+// counts exactly as mockup: shoe ∞, tomato 12, egg 8, sponge 5, cake 3, balloon 4, cucumber 10
+const startCounts = [-1, 12, 8, 5, 3, 4, 10];
 const reactions = ['آي! وجعتني!', 'لك شو عم تعمل؟!', 'يا ساتر!', 'دخيلك خليني!', 'آخ يا راسي!', 'لك حاج بقا!'];
-const missReactions = ['ههه! ما صبتني!', 'ما صبتني! جرّب مرة تانية!', 'لك وين عم تصوّب؟!'];
+const missReactions = ['ههه! ما صبتني!', 'ما صبتني!', 'لك وين عم تصوّب؟!'];
 
 class GamePage extends StatefulWidget {
   const GamePage({super.key});
@@ -48,21 +50,24 @@ class GamePage extends StatefulWidget {
 }
 
 class _GamePageState extends State<GamePage> {
-  bool playing = false, paused = false, gameOver = false, soundOn = true;
-  int score = 0, best = 0, lives = 3, hits = 0;
-  double tx = .5, dir = 1, ty = .44, runPhase = 0;
+  bool playing = false, paused = false, gameOver = false, soundOn = true, musicOn = false;
+  int score = 0, best = 0, lives = 3, hits = 0, selected = 1, plusScore = 0;
+  List<int> counts = List.of(startCounts);
+  double tx = .5, dir = 1, phase = 0;
   Offset? projectile, splat, aim;
   bool splatOnFace = false;
   String reaction = '';
   Timer? timer;
   final rnd = Random();
   final AudioPlayer _player = AudioPlayer();
+  final AudioPlayer _music = AudioPlayer();
   final FlutterTts _tts = FlutterTts();
   bool _voiceReady = false;
 
   int get level => hits ~/ 5 + 1;
-  Item get item => items[(level - 1) % items.length];
-  double get speed => .0032 + level * .0008;
+  double get progress => (hits % 5) / 5;
+  Item get item => items[selected];
+  double get speed => .0028 + level * .0007;
 
   Future<void> playSound(String name) async {
     if (!soundOn) return;
@@ -74,9 +79,24 @@ class _GamePageState extends State<GamePage> {
     } catch (_) {}
   }
 
+  Future<void> toggleMusic() async {
+    setState(() => musicOn = !musicOn);
+    try {
+      if (musicOn) {
+        await _music.setAsset('assets/music.wav');
+        await _music.setLoopMode(LoopMode.one);
+        await _music.setVolume(0.55);
+        await _music.play();
+      } else {
+        await _music.pause();
+      }
+    } catch (_) {}
+  }
+
   Future<void> _initSyrianVoice() async {
     if (_voiceReady) return;
     try {
+      await _tts.awaitSpeakCompletion(true);
       final voices = await _tts.getVoices;
       Map? chosen;
       if (voices is List) {
@@ -94,8 +114,9 @@ class _GamePageState extends State<GamePage> {
         final sy = await _tts.isLanguageAvailable('ar-SY');
         await _tts.setLanguage(sy == true ? 'ar-SY' : 'ar');
       }
-      await _tts.setSpeechRate(0.52);
-      await _tts.setPitch(1.2);
+      // Clear and loud: slow rate, full volume, natural pitch.
+      await _tts.setSpeechRate(0.36);
+      await _tts.setPitch(1.05);
       await _tts.setVolume(1.0);
       _voiceReady = true;
     } catch (_) {}
@@ -107,6 +128,9 @@ class _GamePageState extends State<GamePage> {
       await _initSyrianVoice();
       await _tts.stop();
       await _tts.speak(text);
+      // Repeat the short phrase once, clearly.
+      await Future.delayed(const Duration(milliseconds: 350));
+      if (soundOn) await _tts.speak(text);
     } catch (_) {}
   }
 
@@ -117,164 +141,271 @@ class _GamePageState extends State<GamePage> {
       if (!playing || paused || gameOver) return;
       setState(() {
         tx += dir * speed;
-        if (tx > .82) { tx = .82; dir = -1; }
-        if (tx < .18) { tx = .18; dir = 1; }
-        runPhase += .32;
-        ty = .44 + sin(runPhase * 2) * .008;
+        if (tx > .74) { tx = .74; dir = -1; }
+        if (tx < .26) { tx = .26; dir = 1; }
+        phase += .30;
       });
     });
   }
 
   @override
-  void dispose() { timer?.cancel(); _player.dispose(); _tts.stop(); super.dispose(); }
+  void dispose() { timer?.cancel(); _player.dispose(); _music.dispose(); _tts.stop(); super.dispose(); }
 
   void start() {
     playSound('click');
-    setState(() { playing = true; paused = false; gameOver = false; score = 0; lives = 3; hits = 0; tx = .5; reaction = ''; splat = null; });
+    setState(() {
+      playing = true; paused = false; gameOver = false;
+      score = 0; lives = 3; hits = 0; tx = .5; selected = 1;
+      counts = List.of(startCounts);
+      reaction = ''; splat = null; plusScore = 0; aim = null;
+    });
   }
 
   void throwAt(Offset tap, Size size) {
     if (!playing || paused || gameOver || projectile != null) return;
+    if (counts[selected] == 0) { setState(() => selected = 0); return; }
     aim = tap;
     HapticFeedback.selectionClick();
     playSound('throw');
-    final startPos = Offset(size.width / 2, size.height - 90);
+    if (counts[selected] > 0) counts[selected]--;
+    final thrown = item;
+    final startPos = Offset(size.width / 2, size.height - 150);
     var step = 0;
     Timer.periodic(const Duration(milliseconds: 16), (t) {
       step++;
-      final f = step / 16;
+      final f = step / 15;
       if (f >= 1) {
         t.cancel();
-        final target = Offset(tx * size.width, ty * size.height);
-        final hit = (tap - target).distance < size.shortestSide * .20;
+        final charW = size.width * .88;
+        final charH = charW * 1.50;
+        final center = Offset(tx * size.width, size.height * .50);
+        final face = Offset(center.dx - charW * .10 * dir, center.dy - charH * .36);
+        final hit = (tap.dx - center.dx).abs() < charW * .34 &&
+            tap.dy > center.dy - charH * .52 && tap.dy < center.dy + charH * .52;
         setState(() {
           projectile = null;
           splatOnFace = hit;
-          splat = hit ? Offset(tx * size.width, ty * size.height - size.shortestSide * .16) : tap;
+          splat = hit ? face : tap;
           if (hit) {
             hits++;
-            score += 100 + level * 10;
+            plusScore = 100;
+            score += 100;
+            if (score > best) best = score;
             reaction = reactions[rnd.nextInt(reactions.length)];
             HapticFeedback.heavyImpact();
-            if (hits % 5 == 0) { playSound('level'); reaction = 'لك شو عم تعمل؟! مرحلة جديدة!'; }
-            else { playSound('hit'); }
-            Future.delayed(const Duration(milliseconds: 250), () => speak(reaction));
+            if (hits % 5 == 0) {
+              playSound('level');
+              reaction = 'لك شو عم تعمل؟!';
+              // refill inventory a bit each level
+              for (var i = 1; i < counts.length; i++) { counts[i] += 2; }
+            } else {
+              playSound('hit');
+            }
+            Future.delayed(const Duration(milliseconds: 200), () => speak(reaction));
           } else {
             lives--;
+            plusScore = 0;
             reaction = missReactions[rnd.nextInt(missReactions.length)];
             if (lives <= 0) {
               gameOver = true;
-              if (score > best) best = score;
               playSound('gameover');
-              speak('دخيلك خليني! انتهت اللعبة');
+              speak('انتهت اللعبة!');
             } else { playSound('miss'); speak(reaction); }
           }
+          if (counts[selected] == 0) selected = 0;
         });
-        Future.delayed(const Duration(milliseconds: 1300), () {
-          if (mounted) setState(() { splat = null; reaction = ''; });
+        Future.delayed(const Duration(milliseconds: 1500), () {
+          if (mounted) setState(() { splat = null; reaction = ''; plusScore = 0; });
         });
       } else {
-        setState(() => projectile = Offset.lerp(startPos, tap, f)! + Offset(0, -sin(f * pi) * 80));
+        setState(() => projectile = Offset.lerp(startPos, tap, f)! + Offset(0, -sin(f * pi) * 70));
       }
+      // keep thrown item referenced for splash colour
+      // ignore: unused_local_variable
+      final _ = thrown;
     });
   }
 
-  Widget woodSign(String text, {double font = 16}) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+  Widget woodSign(Widget child, {EdgeInsets pad = const EdgeInsets.symmetric(horizontal: 12, vertical: 7)}) => Container(
+        padding: pad,
         decoration: BoxDecoration(
-          gradient: const LinearGradient(colors: [Color(0xFF8D5A2B), Color(0xFF6D3B16), Color(0xFF8D5A2B)]),
-          borderRadius: BorderRadius.circular(10),
+          gradient: const LinearGradient(colors: [Color(0xFF9A652E), Color(0xFF6D3B16), Color(0xFF8D5A2B)]),
+          borderRadius: BorderRadius.circular(12),
           border: Border.all(color: const Color(0xFF4E2A0E), width: 2.5),
-          boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 4, offset: Offset(0, 2))],
+          boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 5, offset: Offset(0, 3))],
         ),
-        child: Text(text, style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: font, shadows: const [Shadow(color: Colors.black, blurRadius: 3)])),
+        child: child,
+      );
+
+  TextStyle get signText => const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 17, shadows: [Shadow(color: Colors.black, blurRadius: 3)]);
+
+  Widget topButton(IconData icon, VoidCallback onTap, {bool active = true}) => Padding(
+        padding: const EdgeInsets.only(left: 7),
+        child: Material(
+          color: active ? const Color(0xFFB23A2E) : const Color(0xFF7A4A3A),
+          borderRadius: BorderRadius.circular(11),
+          elevation: 4,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(11),
+            onTap: onTap,
+            child: SizedBox(width: 44, height: 44, child: Icon(icon, color: Colors.white, size: 26)),
+          ),
+        ),
       );
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF87CEEB),
+      backgroundColor: const Color(0xFF6FB7E8),
       body: SizedBox.expand(child: LayoutBuilder(builder: (context, c) {
         final size = Size(c.maxWidth, c.maxHeight);
-        final charW = size.shortestSide * .46;
-        final charH = charW * 1.55;
+        final charW = size.width * .88;
+        final charH = charW * 1.50;
+        final bob = sin(phase * 2) * 7;
+        final tilt = sin(phase) * .045 * dir;
+        final center = Offset(tx * size.width, size.height * .50 + bob);
         return Stack(fit: StackFit.expand, children: [
-          Positioned.fill(child: CustomPaint(painter: CityPainter())),
+          // Rich photo-like city background (cropped/layered from supplied image)
+          Positioned.fill(child: Image.asset('assets/bg.jpg', fit: BoxFit.cover)),
+          Positioned.fill(child: Container(color: Colors.black.withValues(alpha: .04))),
+
           if (playing) ...[
-            // Full-body running character
+            // Full-body character exactly as supplied image, moving L/R with bob/tilt only
             Positioned(
-              left: tx * size.width - charW / 2,
-              top: ty * size.height - charH / 2,
+              left: center.dx - charW / 2,
+              top: center.dy - charH / 2,
               width: charW, height: charH,
-              child: CustomPaint(painter: BasharPainter(phase: runPhase, dir: dir, hit: splatOnFace && splat != null)),
+              child: Transform.rotate(
+                angle: tilt,
+                child: Transform(
+                  alignment: Alignment.center,
+                  transform: Matrix4.diagonal3Values(dir < 0 ? -1 : 1, 1, 1),
+                  child: Image.asset('assets/runner.png', fit: BoxFit.contain),
+                ),
+              ),
             ),
-            // Splash on face / ground
+            // Splash on face
             if (splat != null)
               Positioned(
-                left: splat!.dx - 60, top: splat!.dy - 60, width: 120, height: 120,
+                left: splat!.dx - 75, top: splat!.dy - 75, width: 150, height: 150,
                 child: CustomPaint(painter: SplashPainter(color: item.color, emoji: item.emoji)),
               ),
             if (projectile != null)
-              Positioned(left: projectile!.dx - 30, top: projectile!.dy - 30, child: Text(item.emoji, style: const TextStyle(fontSize: 60))),
-            // Crosshair
-            if (aim != null)
-              Positioned(left: aim!.dx - 26, top: aim!.dy - 26, width: 52, height: 52, child: CustomPaint(painter: CrosshairPainter())),
+              Positioned(left: projectile!.dx - 32, top: projectile!.dy - 32, child: Text(item.emoji, style: const TextStyle(fontSize: 64))),
+            // Dashed trajectory + crosshair + إرم هنا
+            if (aim != null) ...[
+              Positioned.fill(child: IgnorePointer(child: CustomPaint(
+                painter: TrajectoryPainter(from: Offset(size.width / 2, size.height - 150), to: aim!),
+              ))),
+              Positioned(left: aim!.dx - 27, top: aim!.dy - 27, width: 54, height: 54,
+                  child: IgnorePointer(child: CustomPaint(painter: CrosshairPainter()))),
+              Positioned(left: aim!.dx - 45, top: aim!.dy + 34,
+                  child: const IgnorePointer(child: Text('إرم هنا!', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 19, shadows: [Shadow(color: Colors.black, blurRadius: 5)])))),
+            ],
+            // Speech bubble
+            if (reaction.isNotEmpty)
+              Positioned(top: size.height * .145, right: size.width * .04, child: Container(
+                constraints: BoxConstraints(maxWidth: size.width * .52),
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(34), border: Border.all(color: Colors.black, width: 2.5),
+                    boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 6, offset: Offset(0, 3))]),
+                child: Text(reaction, textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w900, color: Color(0xFFC1272D))),
+              )),
+            if (plusScore > 0)
+              Positioned(top: size.height * .30, left: size.width * .52,
+                  child: Text('+$plusScore PTS!', style: const TextStyle(color: Colors.yellow, fontWeight: FontWeight.w900, fontSize: 26, shadows: [Shadow(color: Colors.black, blurRadius: 5)]))),
+
+            // Touch layer (below HUD/inventory so buttons stay tappable)
             Positioned.fill(child: GestureDetector(
               behavior: HitTestBehavior.translucent,
               onTapDown: (d) => throwAt(d.localPosition, size),
               onPanUpdate: (d) => setState(() => aim = d.localPosition),
               onPanEnd: (d) { if (aim != null) throwAt(aim!, size); },
             )),
-            // HUD wooden signs
+
+            // Top HUD exactly like mockup
             SafeArea(child: Padding(
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
               child: Column(children: [
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                  woodSign('🏆 النقاط $score'),
-                  woodSign('المرحلة $level'),
-                  woodSign('الأفضل $best'),
-                ]),
-                const SizedBox(height: 6),
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                  woodSign('${'❤️' * lives}', font: 15),
-                  woodSign('${item.emoji} ${item.name}'),
-                  Row(mainAxisSize: MainAxisSize.min, children: [
-                    IconButton.filled(onPressed: () => setState(() => soundOn = !soundOn), icon: Icon(soundOn ? Icons.volume_up : Icons.volume_off)),
-                    const SizedBox(width: 6),
-                    IconButton.filled(onPressed: () { playSound('click'); setState(() => paused = !paused); }, icon: Icon(paused ? Icons.play_arrow : Icons.pause)),
+                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  topButton(paused ? Icons.play_arrow : Icons.pause, () { playSound('click'); setState(() => paused = !paused); }),
+                  topButton(soundOn ? Icons.volume_up : Icons.volume_off, () => setState(() => soundOn = !soundOn), active: soundOn),
+                  topButton(Icons.music_note, toggleMusic, active: musicOn),
+                  const Spacer(),
+                  Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                    woodSign(Text('النقاط: $score  🪙', style: signText)),
+                    const SizedBox(height: 5),
+                    Text('أفضل نتيجة: $best  🏆', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 16, shadows: [Shadow(color: Colors.black, blurRadius: 5)])),
                   ]),
                 ]),
+                const SizedBox(height: 2),
+                Row(children: [
+                  Text('❤️' * lives, style: const TextStyle(fontSize: 24)),
+                  const Spacer(),
+                ]),
+                // Level wooden sign + progress
+                woodSign(Text('المرحلة  $level', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 30, shadows: [Shadow(color: Colors.black, blurRadius: 4)])),
+                    pad: const EdgeInsets.symmetric(horizontal: 34, vertical: 6)),
+                const SizedBox(height: 6),
+                SizedBox(width: size.width * .58, child: Stack(alignment: Alignment.center, children: [
+                  ClipRRect(borderRadius: BorderRadius.circular(12),
+                      child: LinearProgressIndicator(value: progress, minHeight: 20, backgroundColor: const Color(0xFF6D3B16), valueColor: const AlwaysStoppedAnimation(Color(0xFFFFC93C)))),
+                  Text('${(progress * 100).round()}%', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 13, shadows: [Shadow(color: Colors.black, blurRadius: 3)])),
+                ])),
               ]),
             )),
-            // Upcoming items panel
-            Positioned(
-              top: size.height * .20, right: 6,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-                decoration: BoxDecoration(color: const Color(0xCC6D3B16), borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFF4E2A0E), width: 2)),
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  const Text('القادم', style: TextStyle(color: Colors.yellow, fontWeight: FontWeight.w900, fontSize: 13)),
-                  for (var i = 1; i <= 3; i++)
-                    Padding(padding: const EdgeInsets.only(top: 6), child: Text(items[(level - 1 + i) % items.length].emoji, style: const TextStyle(fontSize: 26))),
+
+            // Bottom banner + inventory bar
+            Positioned(left: 8, right: 8, bottom: 8, child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 7),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(colors: [Color(0xFFFFD34D), Color(0xFFF2A81D)]),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFF8A5A10), width: 2),
+                  boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 5, offset: Offset(0, 3))],
+                ),
+                child: const Text('إرم على بشار واجمع النقاط! 🎯',
+                    style: TextStyle(color: Color(0xFF5A3400), fontWeight: FontWeight.w900, fontSize: 20)),
+              ),
+              const SizedBox(height: 7),
+              Container(
+                padding: const EdgeInsets.all(7),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(colors: [Color(0xFF8D5A2B), Color(0xFF5F3410)]),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: const Color(0xFF3E2208), width: 2.5),
+                ),
+                child: Row(children: [
+                  for (var i = 0; i < items.length; i++)
+                    Expanded(child: GestureDetector(
+                      onTap: () {
+                        if (counts[i] == 0) { playSound('miss'); return; }
+                        playSound('click');
+                        setState(() => selected = i);
+                      },
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                        padding: const EdgeInsets.symmetric(vertical: 5),
+                        decoration: BoxDecoration(
+                          color: selected == i ? const Color(0xFFFFF3C4) : const Color(0xFFF7E8C8),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: selected == i ? const Color(0xFFFFB300) : const Color(0xFFB98A4A), width: selected == i ? 3.5 : 1.5),
+                        ),
+                        child: Column(mainAxisSize: MainAxisSize.min, children: [
+                          Text(items[i].emoji, style: TextStyle(fontSize: 30, color: counts[i] == 0 ? Colors.grey : null)),
+                          Text(counts[i] < 0 ? '∞' : 'x${counts[i]}',
+                              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 14, color: counts[i] == 0 ? Colors.red : const Color(0xFF5A3400))),
+                          Text(items[i].name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 11, color: Color(0xFF5A3400))),
+                        ]),
+                      ),
+                    )),
                 ]),
               ),
-            ),
-            if (reaction.isNotEmpty)
-              Positioned(top: size.height * .15, left: size.width * .06, child: Container(
-                constraints: BoxConstraints(maxWidth: size.width * .55),
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(26), border: Border.all(color: Colors.black, width: 2)),
-                child: Text(reaction, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w900, color: Colors.red)),
-              )),
-            // Hand holding current item at bottom
-            Positioned(
-              bottom: -10, left: size.width / 2 - 75, width: 150, height: 150,
-              child: Stack(alignment: Alignment.center, children: [
-                CustomPaint(size: const Size(150, 150), painter: HandPainter()),
-                Positioned(top: 8, child: Text(item.emoji, style: const TextStyle(fontSize: 64))),
-              ]),
-            ),
-            Positioned(bottom: 12, right: 10, child: woodSign('صوّب وارمِ! 🎯', font: 14)),
+            ])),
+
             if (paused || gameOver)
               Positioned.fill(child: Container(color: Colors.black54, child: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 420), child: Card(margin: const EdgeInsets.all(24), child: Padding(
                 padding: const EdgeInsets.all(28),
@@ -287,16 +418,20 @@ class _GamePageState extends State<GamePage> {
                 ]),
               )))))),
           ] else
+            // Menu over rich background with exact character sprite
             SafeArea(child: Center(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-              SizedBox(width: 200, height: 300, child: CustomPaint(painter: BasharPainter(phase: 0.6, dir: 1, hit: false))),
-              const Text('صيّاد بشار', style: TextStyle(fontSize: 56, fontWeight: FontWeight.w900, color: Colors.yellow, shadows: [Shadow(color: Colors.black, blurRadius: 8)])),
-              const Text('إصابة الهدف وجمع النقاط!', style: TextStyle(fontSize: 23, color: Colors.white, fontWeight: FontWeight.bold, shadows: [Shadow(color: Colors.black, blurRadius: 6)])),
-              const SizedBox(height: 10),
-              woodSign('🏆 أفضل نتيجة $best'),
-              const SizedBox(height: 18),
-              FilledButton.icon(onPressed: start, icon: const Icon(Icons.play_arrow), label: const Text('ابدأ اللعبة', style: TextStyle(fontSize: 26))),
+              Image.asset('assets/runner.png', width: size.width * .72, fit: BoxFit.contain),
+              const Text('صيّاد بشار', style: TextStyle(fontSize: 58, fontWeight: FontWeight.w900, color: Colors.yellow, shadows: [Shadow(color: Colors.black, blurRadius: 9)])),
+              const Text('إرم على بشار واجمع النقاط!', style: TextStyle(fontSize: 24, color: Colors.white, fontWeight: FontWeight.w900, shadows: [Shadow(color: Colors.black, blurRadius: 7)])),
               const SizedBox(height: 12),
-              woodSign('👞 قندرة  🍅 طماطة  🥚 بيض  🧽 إسفنجة  🍰 كعكة  🎈 بالون  🥒 خيار', font: 15),
+              woodSign(Text('🏆 أفضل نتيجة $best', style: signText)),
+              const SizedBox(height: 18),
+              FilledButton.icon(onPressed: start, icon: const Icon(Icons.play_arrow, size: 30),
+                  label: const Text('ابدأ اللعبة', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900)),
+                  style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 14))),
+              const SizedBox(height: 12),
+              woodSign(const Text('👞 قندرة  🍅 طماطة  🥚 بيض  🧽 إسفنجة  🍰 كعكة  🎈 بالون  🥒 خيار',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 15))),
             ])))),
         ]);
       })),
@@ -304,203 +439,25 @@ class _GamePageState extends State<GamePage> {
   }
 }
 
-// ---------- Painters ----------
-
-class CityPainter extends CustomPainter {
+class TrajectoryPainter extends CustomPainter {
+  final Offset from, to;
+  TrajectoryPainter({required this.from, required this.to});
   @override
   void paint(Canvas canvas, Size size) {
-    final sky = Paint()..shader = const LinearGradient(colors: [Color(0xFF4FA8E8), Color(0xFFBFE6F7)]).createShader(Rect.fromLTWH(0, 0, size.width, size.height * .7));
-    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), sky);
-    // sun + clouds
-    canvas.drawCircle(Offset(size.width * .85, size.height * .08), 30, Paint()..color = Colors.yellow);
-    final cloud = Paint()..color = Colors.white.withValues(alpha: .9);
-    for (final c in [Offset(size.width * .18, size.height * .07), Offset(size.width * .55, size.height * .05)]) {
-      canvas.drawOval(Rect.fromCenter(center: c, width: 110, height: 34), cloud);
-      canvas.drawOval(Rect.fromCenter(center: c + const Offset(28, -12), width: 70, height: 30), cloud);
-    }
-    // houses / city buildings
-    final rnd = Random(7);
-    final groundY = size.height * .78;
-    var x = -10.0;
-    final palette = [const Color(0xFFE8D8B0), const Color(0xFFD9C29A), const Color(0xFFCBB489), const Color(0xFFE2CFA8), const Color(0xFFB8A888)];
-    while (x < size.width) {
-      final w = 58 + rnd.nextDouble() * 55;
-      final h = size.height * (.20 + rnd.nextDouble() * .22);
-      final top = groundY - h;
-      canvas.drawRect(Rect.fromLTWH(x, top, w, h), Paint()..color = palette[rnd.nextInt(palette.length)]);
-      canvas.drawRect(Rect.fromLTWH(x, top, w, h), Paint()..color = Colors.black26..style = PaintingStyle.stroke..strokeWidth = 1.5);
-      // roof
-      final roof = Path()..moveTo(x - 3, top)..lineTo(x + w / 2, top - 16)..lineTo(x + w + 3, top)..close();
-      canvas.drawPath(roof, Paint()..color = const Color(0xFF9A5B3C));
-      // windows
-      for (var wy = top + 14; wy < groundY - 22; wy += 30) {
-        for (var wx = x + 9; wx < x + w - 14; wx += 24) {
-          canvas.drawRect(Rect.fromLTWH(wx, wy, 13, 17), Paint()..color = rnd.nextBool() ? const Color(0xFF5B7A99) : const Color(0xFF3E4A56));
-        }
+    final ctrl = Offset((from.dx + to.dx) / 2, min(from.dy, to.dy) - 90);
+    final paint = Paint()..color = Colors.white..strokeWidth = 4..strokeCap = StrokeCap.round;
+    const steps = 26;
+    for (var i = 0; i < steps; i += 2) {
+      Offset pt(double t) {
+        final a = Offset.lerp(from, ctrl, t)!;
+        final b = Offset.lerp(ctrl, to, t)!;
+        return Offset.lerp(a, b, t)!;
       }
-      x += w + 4;
-    }
-    // minaret
-    final mx = size.width * .88;
-    canvas.drawRect(Rect.fromLTWH(mx, groundY - size.height * .42, 20, size.height * .42), Paint()..color = const Color(0xFFE8D8B0));
-    final dome = Path()..moveTo(mx - 4, groundY - size.height * .42)..quadraticBezierTo(mx + 10, groundY - size.height * .52, mx + 24, groundY - size.height * .42)..close();
-    canvas.drawPath(dome, Paint()..color = const Color(0xFF2E7D5B));
-    // street
-    canvas.drawRect(Rect.fromLTWH(0, groundY, size.width, size.height - groundY), Paint()..color = const Color(0xFF9A8F80));
-    canvas.drawRect(Rect.fromLTWH(0, groundY, size.width, 8), Paint()..color = const Color(0xFF7A6F60));
-    final line = Paint()..color = Colors.white70..strokeWidth = 4;
-    for (var lx = 10.0; lx < size.width; lx += 56) {
-      canvas.drawLine(Offset(lx, size.height * .90), Offset(lx + 30, size.height * .90), line);
-    }
-    // crates + tomato boxes
-    for (final bx in [size.width * .04, size.width * .82]) {
-      canvas.drawRect(Rect.fromLTWH(bx, groundY - 34, 52, 34), Paint()..color = const Color(0xFFA9743F));
-      canvas.drawRect(Rect.fromLTWH(bx, groundY - 34, 52, 34), Paint()..color = Colors.brown..style = PaintingStyle.stroke..strokeWidth = 2);
-      for (var i = 0; i < 4; i++) {
-        canvas.drawCircle(Offset(bx + 10 + i * 12, groundY - 38), 7, Paint()..color = Colors.red);
-      }
+      canvas.drawLine(pt(i / steps), pt((i + 1) / steps), paint);
     }
   }
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-class BasharPainter extends CustomPainter {
-  final double phase, dir;
-  final bool hit;
-  BasharPainter({required this.phase, required this.dir, required this.hit});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width, h = size.height;
-    canvas.save();
-    if (dir < 0) { canvas.translate(w, 0); canvas.scale(-1, 1); }
-    final cx = w * .5;
-    final swing = sin(phase);
-    final swing2 = sin(phase + pi);
-    final suit = Paint()..color = const Color(0xFF2B3550);
-    final suitDark = Paint()..color = const Color(0xFF1F2740);
-    final skin = Paint()..color = const Color(0xFFF0C8A0);
-    final shirt = Paint()..color = const Color(0xFFF5EFE0);
-
-    Offset hip = Offset(cx, h * .52);
-    Offset shoulder = Offset(cx + w * .06, h * .30);
-
-    // back arm
-    _limb(canvas, shoulder, Offset(cx - w * .30 + swing2 * w * .10, h * .46), w * .085, suitDark);
-    canvas.drawCircle(Offset(cx - w * .30 + swing2 * w * .10, h * .46), w * .055, skin);
-    // back leg (sandal foot)
-    final backKnee = Offset(cx - w * .16 + swing2 * w * .14, h * .72);
-    final backFoot = Offset(cx - w * .26 + swing2 * w * .22, h * .94);
-    _limb(canvas, hip, backKnee, w * .11, suitDark);
-    _limb(canvas, backKnee, backFoot, w * .09, suitDark);
-    _sandal(canvas, backFoot, w);
-    // front leg (black shoe)
-    final frontKnee = Offset(cx + w * .18 + swing * w * .14, h * .70);
-    final frontFoot = Offset(cx + w * .10 + swing * w * .24, h * .95);
-    _limb(canvas, hip, frontKnee, w * .115, suit);
-    _limb(canvas, frontKnee, frontFoot, w * .095, suit);
-    _shoe(canvas, frontFoot, w);
-    // torn patches on trousers
-    canvas.drawCircle(Offset(cx + w * .14, h * .78), w * .045, skin);
-    canvas.drawCircle(Offset(cx - w * .10, h * .66), w * .04, skin);
-
-    // torso: torn jacket flapping
-    final torso = Path()
-      ..moveTo(cx - w * .20, h * .28)
-      ..lineTo(cx + w * .24, h * .28)
-      ..lineTo(cx + w * .20, h * .54)
-      ..lineTo(cx + w * .02, h * .50)
-      ..lineTo(cx - w * .06, h * .58)
-      ..lineTo(cx - w * .16, h * .50)
-      ..lineTo(cx - w * .30 - swing * w * .04, h * .58)
-      ..close();
-    canvas.drawPath(torso, suit);
-    // dirty shirt triangle + tie flying
-    final shirtPath = Path()
-      ..moveTo(cx - w * .02, h * .28)..lineTo(cx + w * .16, h * .28)..lineTo(cx + w * .05, h * .52)..close();
-    canvas.drawPath(shirtPath, shirt);
-    canvas.drawCircle(Offset(cx + w * .06, h * .42), w * .035, Paint()..color = const Color(0xFFB09A70));
-    final tie = Path()
-      ..moveTo(cx + w * .07, h * .30)
-      ..lineTo(cx + w * .13, h * .30)
-      ..lineTo(cx - w * .16 - swing * w * .06, h * .46)
-      ..lineTo(cx - w * .22 - swing * w * .06, h * .40)
-      ..close();
-    canvas.drawPath(tie, Paint()..color = const Color(0xFF31449E));
-    // jacket tear holes
-    canvas.drawCircle(Offset(cx - w * .12, h * .40), w * .04, shirt);
-    canvas.drawCircle(Offset(cx + w * .16, h * .48), w * .035, shirt);
-
-    // front arm reaching forward
-    final handPos = Offset(cx + w * .40 + swing * w * .06, h * .40);
-    _limb(canvas, shoulder, handPos, w * .09, suit);
-    canvas.drawCircle(handPos, w * .065, skin);
-    for (var i = -1; i <= 1; i++) {
-      canvas.drawLine(handPos, handPos + Offset(w * .07, i * w * .05), Paint()..color = const Color(0xFFF0C8A0)..strokeWidth = w * .028..strokeCap = StrokeCap.round);
-    }
-
-    // head
-    final headC = Offset(cx + w * .08, h * .17);
-    final headR = w * .20;
-    canvas.drawCircle(headC + Offset(-headR * .95, 0), headR * .28, skin); // ear
-    canvas.drawOval(Rect.fromCenter(center: headC, width: headR * 1.7, height: headR * 2.05), skin);
-    // messy hair
-    final hair = Paint()..color = const Color(0xFF2A2118);
-    canvas.drawArc(Rect.fromCenter(center: headC + Offset(0, -headR * .28), width: headR * 1.75, height: headR * 1.5), pi, pi, true, hair);
-    for (var i = 0; i < 5; i++) {
-      final hx = headC.dx - headR * .7 + i * headR * .35;
-      canvas.drawLine(Offset(hx, headC.dy - headR * .85), Offset(hx + (i.isEven ? 6 : -6), headC.dy - headR * 1.25), Paint()..color = const Color(0xFF2A2118)..strokeWidth = 4..strokeCap = StrokeCap.round);
-    }
-    // eyes (wide when hit)
-    final eyeY = headC.dy - headR * .05;
-    for (final ex in [headC.dx - headR * .34, headC.dx + headR * .38]) {
-      canvas.drawCircle(Offset(ex, eyeY), headR * (hit ? .20 : .15), Paint()..color = Colors.white);
-      canvas.drawCircle(Offset(ex + 2, eyeY), headR * .07, Paint()..color = const Color(0xFF3A5A7A));
-      canvas.drawCircle(Offset(ex + 2, eyeY), headR * .035, Paint()..color = Colors.black);
-    }
-    // brows raised / angled
-    final brow = Paint()..color = const Color(0xFF2A2118)..strokeWidth = 4.5..strokeCap = StrokeCap.round;
-    canvas.drawLine(Offset(headC.dx - headR * .55, eyeY - headR * (hit ? .42 : .30)), Offset(headC.dx - headR * .14, eyeY - headR * .34), brow);
-    canvas.drawLine(Offset(headC.dx + headR * .18, eyeY - headR * .34), Offset(headC.dx + headR * .60, eyeY - headR * (hit ? .42 : .30)), brow);
-    // long nose
-    canvas.drawLine(Offset(headC.dx + headR * .05, eyeY + headR * .08), Offset(headC.dx + headR * .16, eyeY + headR * .48), Paint()..color = const Color(0xFFD9A878)..strokeWidth = 4..strokeCap = StrokeCap.round);
-    // moustache
-    canvas.drawOval(Rect.fromCenter(center: Offset(headC.dx + headR * .05, headC.dy + headR * .58), width: headR * .95, height: headR * .26), Paint()..color = const Color(0xFF3A2E22));
-    // mouth: open shout when hit, grimace otherwise
-    if (hit) {
-      canvas.drawOval(Rect.fromCenter(center: Offset(headC.dx + headR * .08, headC.dy + headR * .82), width: headR * .55, height: headR * .45), Paint()..color = const Color(0xFF7A2020));
-    } else {
-      canvas.drawArc(Rect.fromCenter(center: Offset(headC.dx + headR * .08, headC.dy + headR * .72), width: headR * .6, height: headR * .4), 0.15 * pi, 0.7 * pi, false, Paint()..color = const Color(0xFF8A4A3A)..strokeWidth = 4..style = PaintingStyle.stroke);
-    }
-    canvas.restore();
-  }
-
-  void _limb(Canvas canvas, Offset a, Offset b, double width, Paint paint) {
-    canvas.drawLine(a, b, Paint()..color = paint.color..strokeWidth = width..strokeCap = StrokeCap.round);
-  }
-
-  void _shoe(Canvas canvas, Offset foot, double w) {
-    final p = Path()
-      ..moveTo(foot.dx - w * .05, foot.dy - w * .06)
-      ..lineTo(foot.dx + w * .16, foot.dy - w * .02)
-      ..quadraticBezierTo(foot.dx + w * .20, foot.dy + w * .05, foot.dx + w * .12, foot.dy + w * .06)
-      ..lineTo(foot.dx - w * .07, foot.dy + w * .06)
-      ..close();
-    canvas.drawPath(p, Paint()..color = Colors.black);
-  }
-
-  void _sandal(Canvas canvas, Offset foot, double w) {
-    canvas.drawOval(Rect.fromCenter(center: foot + Offset(w * .03, w * .03), width: w * .24, height: w * .08), Paint()..color = const Color(0xFF8A5A30));
-    canvas.drawLine(foot + Offset(-w * .04, -w * .02), foot + Offset(w * .08, w * .02), Paint()..color = const Color(0xFF8A5A30)..strokeWidth = 4);
-    // toes
-    for (var i = 0; i < 3; i++) {
-      canvas.drawCircle(foot + Offset(w * .10 + i * w * .035, w * .015), w * .022, Paint()..color = const Color(0xFFF0C8A0));
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant BasharPainter old) => old.phase != phase || old.dir != dir || old.hit != hit;
+  bool shouldRepaint(covariant TrajectoryPainter old) => old.from != from || old.to != to;
 }
 
 class SplashPainter extends CustomPainter {
@@ -511,20 +468,19 @@ class SplashPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final c = Offset(size.width / 2, size.height / 2);
     final rnd = Random(3);
-    final paint = Paint()..color = color.withValues(alpha: .92);
-    // splat blobs + drips
-    canvas.drawCircle(c, 26, paint);
-    for (var i = 0; i < 12; i++) {
-      final a = i / 12 * 2 * pi;
-      final d = 30 + rnd.nextDouble() * 24;
-      canvas.drawCircle(c + Offset(cos(a) * d, sin(a) * d), 5 + rnd.nextDouble() * 8, paint);
-      canvas.drawLine(c, c + Offset(cos(a) * d, sin(a) * d), Paint()..color = color.withValues(alpha: .85)..strokeWidth = 5..strokeCap = StrokeCap.round);
+    final paint = Paint()..color = color.withValues(alpha: .94);
+    canvas.drawCircle(c, 34, paint);
+    for (var i = 0; i < 14; i++) {
+      final a = i / 14 * 2 * pi;
+      final d = 38 + rnd.nextDouble() * 30;
+      canvas.drawCircle(c + Offset(cos(a) * d, sin(a) * d), 6 + rnd.nextDouble() * 10, paint);
+      canvas.drawLine(c, c + Offset(cos(a) * d, sin(a) * d), Paint()..color = color.withValues(alpha: .88)..strokeWidth = 6..strokeCap = StrokeCap.round);
     }
-    for (var i = 0; i < 4; i++) {
-      final dx = c.dx - 18 + i * 12;
-      canvas.drawLine(Offset(dx, c.dy + 14), Offset(dx, c.dy + 34 + rnd.nextDouble() * 16), Paint()..color = color..strokeWidth = 5..strokeCap = StrokeCap.round);
+    for (var i = 0; i < 5; i++) {
+      final dx = c.dx - 24 + i * 12;
+      canvas.drawLine(Offset(dx, c.dy + 18), Offset(dx, c.dy + 44 + rnd.nextDouble() * 18), Paint()..color = color..strokeWidth = 6..strokeCap = StrokeCap.round);
     }
-    final tp = TextPainter(text: TextSpan(text: emoji, style: const TextStyle(fontSize: 44)), textDirection: TextDirection.ltr)..layout();
+    final tp = TextPainter(text: TextSpan(text: emoji, style: const TextStyle(fontSize: 56)), textDirection: TextDirection.ltr)..layout();
     tp.paint(canvas, c - Offset(tp.width / 2, tp.height / 2));
   }
   @override
@@ -535,37 +491,15 @@ class CrosshairPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final c = Offset(size.width / 2, size.height / 2);
-    final p = Paint()..color = Colors.red..style = PaintingStyle.stroke..strokeWidth = 3;
-    canvas.drawCircle(c, 18, p);
-    canvas.drawCircle(c, 3, Paint()..color = Colors.red);
+    final p = Paint()..color = Colors.white..style = PaintingStyle.stroke..strokeWidth = 3.5;
+    final shadow = Paint()..color = Colors.black54..style = PaintingStyle.stroke..strokeWidth = 5.5;
+    canvas.drawCircle(c, 19, shadow);
+    canvas.drawCircle(c, 19, p);
+    canvas.drawCircle(c, 3.5, Paint()..color = Colors.red);
     for (final d in [const Offset(0, -1), const Offset(0, 1), const Offset(-1, 0), const Offset(1, 0)]) {
-      canvas.drawLine(c + d * 12, c + d * 25, p);
+      canvas.drawLine(c + d * 12, c + d * 26, shadow);
+      canvas.drawLine(c + d * 12, c + d * 26, p);
     }
-  }
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-class HandPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final skin = Paint()..color = const Color(0xFFF0C8A0);
-    final shade = Paint()..color = const Color(0xFFD9A878);
-    // wrist / forearm from bottom
-    canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(size.width * .38, size.height * .62, size.width * .26, size.height * .42), const Radius.circular(18)), skin);
-    // palm cupping item
-    canvas.drawOval(Rect.fromCenter(center: Offset(size.width * .5, size.height * .58), width: size.width * .52, height: size.height * .40), skin);
-    // fingers curled around
-    for (var i = 0; i < 4; i++) {
-      final fx = size.width * (.30 + i * .135);
-      canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(fx, size.height * .34, size.width * .11, size.height * .30), const Radius.circular(12)), i.isEven ? skin : shade);
-    }
-    // thumb
-    canvas.save();
-    canvas.translate(size.width * .74, size.height * .58);
-    canvas.rotate(-.6);
-    canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(-9, -34, 20, 52), const Radius.circular(10)), skin);
-    canvas.restore();
   }
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
