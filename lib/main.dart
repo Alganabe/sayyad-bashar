@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 void main() => runApp(const SayyadApp());
 
@@ -56,9 +55,6 @@ class _GamePageState extends State<GamePage> with SingleTickerProviderStateMixin
   @override
   void initState() {
     super.initState();
-    SharedPreferences.getInstance().then((p) {
-      if (mounted) setState(() => best = p.getInt('best') ?? 0);
-    }).catchError((_) {});
     timer = Timer.periodic(const Duration(milliseconds: 16), (_) {
       if (!playing || paused || gameOver) return;
       setState(() {
@@ -79,11 +75,8 @@ class _GamePageState extends State<GamePage> with SingleTickerProviderStateMixin
         score = 0; lives = 3; hits = 0; tx = .5; reaction = '';
       });
 
-  Future<void> saveBest() async {
-    if (score > best) {
-      best = score;
-      try { (await SharedPreferences.getInstance()).setInt('best', best); } catch (_) {}
-    }
+  void saveBest() {
+    if (score > best) best = score;
   }
 
   void throwAt(Offset tap, Size size) {
