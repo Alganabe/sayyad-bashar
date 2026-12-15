@@ -38,7 +38,8 @@ const items = [
   Item('بالون ماء', '🎈', 'بلوب!', Colors.blue),
   Item('خيار', '🥒', 'طاخ!', Colors.green),
 ];
-const reactions = ['آآآي!', 'أوجعتني!', 'يا ساتر!', 'مو كل هذا!', 'يا جماعة خلوني!', 'آخ يا راسي!'];
+const reactions = ['آي! وجعتني!', 'لك شو عم تعمل؟!', 'يا ساتر!', 'دخيلك خليني!', 'آخ يا راسي!', 'لك حاج بقا!'];
+const missReactions = ['ههه! ما صبتني!', 'ما صبتني! جرّب مرة تانية!', 'لك وين عم تصوّب؟!'];
 
 class GamePage extends StatefulWidget {
   const GamePage({super.key});
@@ -68,12 +69,41 @@ class _GamePageState extends State<GamePage> with SingleTickerProviderStateMixin
     } catch (_) {}
   }
 
+  bool _voiceReady = false;
+
+  Future<void> _initSyrianVoice() async {
+    if (_voiceReady) return;
+    try {
+      // Prefer a Syrian Arabic voice (ar-SY) when the phone provides one.
+      final voices = await _tts.getVoices;
+      Map? chosen;
+      if (voices is List) {
+        for (final v in voices) {
+          if (v is Map) {
+            final locale = '${v['locale'] ?? ''}'.toLowerCase().replaceAll('_', '-');
+            if (locale == 'ar-sy') { chosen = v; break; }
+            if (chosen == null && locale.startsWith('ar')) chosen = v;
+          }
+        }
+      }
+      if (chosen != null) {
+        await _tts.setVoice({'name': '${chosen['name']}', 'locale': '${chosen['locale']}'});
+      } else {
+        final syAvailable = await _tts.isLanguageAvailable('ar-SY');
+        await _tts.setLanguage(syAvailable == true ? 'ar-SY' : 'ar');
+      }
+      await _tts.setSpeechRate(0.52);
+      await _tts.setPitch(1.2);
+      await _tts.setVolume(1.0);
+      _voiceReady = true;
+    } catch (_) {}
+  }
+
   Future<void> speak(String text) async {
     if (!soundOn) return;
     try {
-      await _tts.setLanguage('ar-SA');
-      await _tts.setSpeechRate(0.55);
-      await _tts.setPitch(1.25);
+      await _initSyrianVoice();
+      await _tts.stop();
       await _tts.speak(text);
     } catch (_) {}
   }
@@ -130,13 +160,13 @@ class _GamePageState extends State<GamePage> with SingleTickerProviderStateMixin
             score += 100 + level * 10;
             reaction = reactions[rnd.nextInt(reactions.length)];
             HapticFeedback.heavyImpact();
-            if (hits % 5 == 0) { playSound('level'); reaction = 'مستوى جديد! $reaction'; }
+            if (hits % 5 == 0) { playSound('level'); reaction = 'لك شو عم تعمل؟! مرحلة جديدة!'; }
             else { playSound('hit'); }
             Future.delayed(const Duration(milliseconds: 250), () => speak(reaction));
           } else {
             lives--;
-            reaction = 'ههه! ما صبتني!';
-            if (lives <= 0) { gameOver = true; saveBest(); playSound('gameover'); speak('انتهت اللعبة'); }
+            reaction = missReactions[rnd.nextInt(missReactions.length)];
+            if (lives <= 0) { gameOver = true; saveBest(); playSound('gameover'); speak('دخيلك خليني! انتهت اللعبة'); }
             else { playSound('miss'); speak(reaction); }
           }
         });
